@@ -1,0 +1,34 @@
+# systemd unit for hackrf-ftc-logger (Linux).
+#
+# It needs no HackRF and no cgo — it only talks HTTP to the logger and WebSocket
+# to the FTC Scorekeeper, so it can run on any host (including the scorekeeper
+# itself).
+#
+# Install:
+#   CGO_ENABLED=0 go build -o hackrf-ftc-logger ./cmd/hackrf-ftc-logger
+#   sudo cp hackrf-ftc-logger /usr/local/bin/
+#   sudo cp deploy/hackrf-ftc-logger.service /etc/systemd/system/
+#   # edit -ftc-host / -event / -logger below, then:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now hackrf-ftc-logger
+
+[Unit]
+Description=FTC match listener -> hackrf-logger capture bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hackrf-ftc-logger \
+  -ftc-host 10.0.0.5 \
+  -event USCMP \
+  -logger http://localhost:8080 \
+  -preroll 5s -postroll 10s -match-duration 2m30s
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

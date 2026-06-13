@@ -1,0 +1,299 @@
+openapi: 3.0.3
+info:
+  title: hackrf-ftc-logger review dashboard API
+  version: "1.0.0"
+  description: |
+    HTTP API of `hackrf-ftc-logger`'s **review dashboard** (enabled with `-addr`,
+    default `:8090`).
+
+    The companion bridges an FTC Scorekeeper stream to a `hackrf-logger` capture
+    API; this server hosts the browser UI for reviewing those captures. Beyond the
+    dashboard page and an `/api/info` endpoint, it is a **read-only proxy**: each
+    `/api/captures*` and `/api/status` call is forwarded to the configured logger
+    (`-logger`) with the logger's bearer token injected, so the browser never holds
+    the token. Query strings are passed through unchanged.
+
+    Responses are JSON (except `/`), sent with `Cache-Control: no-store`. Errors use
+    `{"error": "..."}`. If the logger is unreachable, proxied endpoints return
+    `502 Bad Gateway`.
+
+    The companion does **not** expose the logger's mutating endpoints (capture
+    create/close/delete); it only proxies read paths.
+servers:
+  - url: http://localhost:8090
+    description: Default review dashboard address (-addr :8090)
+
+tags:
+  - name: dashboard
+  - name: proxy
+
+paths:
+  /:
+    get:
+      tags: [dashboard]
+      summary: Capture review dashboard
+      description: Self-contained HTML/JS review UI.
+      responses:
+        "200":
+          description: HTML dashboard
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /api/info:
+    get:
+      tags: [dashboard]
+      summary: Companion context for the dashboard
+      description: Returns the event code and the base URL of the logger this companion targets.
+      responses:
+        "200":
+          description: Companion context.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event, logger]
+                properties:
+                  event:
+                    type: string
+                    description: FTC event code.
+                  logger:
+                    type: string
+                    format: uri
+                    description: Base URL of the hackrf-logger.
+
+  /api/status:
+    get:
+      tags: [proxy]
+      summary: Logger device/capture status (proxied)
+      description: Proxies `GET /api/v1/status` on the logger.
+      responses:
+        "200":
+          description: Logger status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "502":
+          description: Logger unreachable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/captures:
+    get:
+      tags: [proxy]
+      summary: List captures (proxied)
+      description: Proxies `GET /api/v1/captures` on the logger; query parameters are forwarded.
+      parameters:
+        - name: code
+          in: query
+          description: Filter by freeform code tag (typically the FTC event code).
+          schema: { type: string }
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, closed]
+        - name: limit
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        "200":
+          description: Captures matching the filter, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [captures]
+                properties:
+                  captures:
+                    type: array
+                    items: { $ref: "#/components/schemas/Capture" }
+        "502":
+          description: Logger unreachable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/captures/{id}:
+    parameters:
+      - $ref: "#/components/parameters/CaptureId"
+    get:
+      tags: [proxy]
+      summary: Get one capture (proxied)
+      description: Proxies `GET /api/v1/captures/{id}` on the logger.
+      responses:
+        "200":
+          description: The capture.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Capture" }
+        "400":
+          description: Invalid capture id (rejected by the companion before proxying).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Capture not found (from the logger).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: Logger unreachable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/captures/{id}/frames:
+    parameters:
+      - $ref: "#/components/parameters/CaptureId"
+    get:
+      tags: [proxy]
+      summary: Capture frames (proxied)
+      description: |
+        Proxies `GET /api/v1/captures/{id}/frames` on the logger; query parameters
+        are forwarded. Without `full=1`, the logger restricts the returned bins to
+        the capture's focus ranges (the match teams' 5 GHz channels).
+      parameters:
+        - name: step
+          in: query
+          description: Decimation step (return every Nth frame; <=1 returns all).
+          schema: { type: integer, default: 0 }
+        - name: full
+          in: query
+          description: Set to `1` to return the full band instead of just the focus ranges.
+          schema:
+            type: string
+            enum: ["0", "1"]
+            default: "0"
+      responses:
+        "200":
+          description: Capture and its frames.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CaptureFrames" }
+        "400":
+          description: Invalid capture id (rejected by the companion before proxying).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Capture not found (from the logger).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: Logger unreachable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+components:
+  parameters:
+    CaptureId:
+      name: id
+      in: path
+      required: true
+      description: Capture id (positive integer).
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    Status:
+      type: object
+      description: Mirror of the logger's /api/v1/status payload.
+      properties:
+        serial: { type: string }
+        board: { type: string }
+        firmware: { type: string }
+        freqMinHz: { type: integer, format: int64 }
+        freqMaxHz: { type: integer, format: int64 }
+        binWidthHz: { type: number, format: double }
+        numBins: { type: integer }
+        lna: { type: integer }
+        vga: { type: integer }
+        amp: { type: boolean }
+        sessionId: { type: integer, format: int64 }
+        frames: { type: integer, format: int64, minimum: 0 }
+        sweepsPerSec: { type: number, format: double }
+        dropped: { type: integer, format: int64, minimum: 0 }
+        streaming: { type: boolean }
+        uptimeSec: { type: number, format: double }
+
+    FreqRange:
+      type: object
+      description: Inclusive frequency band in Hz.
+      required: [lowHz, highHz]
+      properties:
+        lowHz: { type: integer, format: int64 }
+        highHz: { type: integer, format: int64 }
+
+    Capture:
+      type: object
+      required: [id, sessionId, status, startMs, createdMs]
+      properties:
+        id: { type: integer, format: int64 }
+        sessionId: { type: integer, format: int64 }
+        label:
+          type: string
+          description: Freeform tag; the companion sets this to the match short name.
+        code:
+          type: string
+          description: Freeform tag; the companion sets this to the FTC event code.
+        status:
+          type: string
+          enum: [open, closed]
+        startMs: { type: integer, format: int64 }
+        endMs:
+          type: integer
+          format: int64
+          nullable: true
+          description: Scheduled or actual end in Unix ms; null while open-ended.
+        metadata:
+          type: object
+          additionalProperties: true
+          nullable: true
+          description: |
+            Arbitrary caller JSON, echoed back. The companion stuffs match details
+            here (e.g. matchNumber, field, teams, channels).
+        focus:
+          type: array
+          items: { $ref: "#/components/schemas/FreqRange" }
+          description: Channel bands retrieval is restricted to (unless full=1).
+        createdMs: { type: integer, format: int64 }
+
+    HistFrame:
+      type: object
+      required: [t, powers]
+      properties:
+        t:
+          type: integer
+          format: int64
+          description: Timestamp in Unix milliseconds.
+        powers:
+          type: array
+          items: { type: number, format: double }
+          description: Power per bin in dB.
+
+    CaptureFrames:
+      type: object
+      required: [capture, freqs, frames]
+      properties:
+        capture: { $ref: "#/components/schemas/Capture" }
+        freqs:
+          type: array
+          items: { type: number, format: double }
+          description: Bin center frequencies in Hz (restricted to focus bands unless full=1).
+        frames:
+          type: array
+          items: { $ref: "#/components/schemas/HistFrame" }

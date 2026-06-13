@@ -1,0 +1,14 @@
+# Build artifacts
+/hackrf-ftc-logger
+/mock-ftc-stream
+/dist/
+*.exe
+
+# Go
+*.test
+*.out
+/coverage.out
+
+# Editor / OS
+.DS_Store
+.idea/

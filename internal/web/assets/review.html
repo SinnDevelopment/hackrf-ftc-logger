@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FTC Capture Review</title>
+<style>
+  :root { --bg:#0b0e14; --panel:#121722; --fg:#d6deeb; --muted:#7a869c; --accent:#5ccfe6;
+          --peak:#ffd166; --red:#ff6b6b; --blue:#5c8cff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 ui-monospace,Menlo,Consolas,monospace; }
+  header { display:flex; flex-wrap:wrap; gap:6px 20px; align-items:baseline;
+           padding:10px 16px; background:var(--panel); border-bottom:1px solid #1e2636; }
+  header h1 { font-size:15px; margin:0; color:var(--accent); }
+  header a { color:var(--accent); text-decoration:none; }
+  .kv { color:var(--muted); } .kv b { color:var(--fg); }
+  .layout { display:flex; align-items:stretch; min-height:calc(100vh - 44px); }
+  aside { width:300px; flex:none; border-right:1px solid #1e2636; overflow-y:auto; max-height:calc(100vh - 44px); }
+  aside .item { padding:8px 12px; border-bottom:1px solid #161d2b; cursor:pointer; }
+  aside .item:hover { background:#161d2b; }
+  aside .item.sel { background:#1a2740; border-left:3px solid var(--accent); }
+  aside .item .l1 { display:flex; justify-content:space-between; }
+  aside .item .name { font-weight:600; }
+  aside .item .meta { color:var(--muted); font-size:12px; }
+  main { flex:1; padding:14px 16px; overflow-x:auto; }
+  .empty { color:var(--muted); padding:40px; text-align:center; }
+  .badge { padding:1px 7px; border-radius:10px; font-size:11px; }
+  .badge.open { background:#1f3a2a; color:#7ee0a6; } .badge.closed { background:#23293a; color:#9aa6bf; }
+  .card { background:var(--panel); border:1px solid #1e2636; border-radius:8px; padding:10px 12px; margin-bottom:14px; }
+  .card h2 { font-size:12px; margin:0 0 8px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  canvas { width:100%; display:block; background:#0a0d13; border-radius:4px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th,td { text-align:left; padding:3px 8px; border-bottom:1px solid #1a2230; }
+  th { color:var(--muted); }
+  .red { color:var(--red); } .blue { color:var(--blue); }
+  .controls { display:flex; gap:14px; align-items:center; margin-bottom:10px; flex-wrap:wrap; font-size:13px; }
+  .controls input[type=number] { width:60px; background:#0e131d; color:var(--fg); border:1px solid #2a3550; border-radius:4px; padding:2px 6px; }
+  .legend { display:flex; align-items:center; gap:8px; margin-top:6px; color:var(--muted); font-size:12px; }
+  .bar { height:10px; flex:1; border-radius:3px;
+         background:linear-gradient(90deg,#000004,#1b0c41,#4a0c6b,#781c6d,#a52c60,#cf4446,#ed6925,#fb9b06,#f7d13d,#fcffa4); }
+</style>
+</head>
+<body>
+<header>
+  <h1>FTC Capture Review</h1>
+  <span class="kv">event <b id="event">—</b></span>
+  <span class="kv">logger <a id="loggerLink" href="#" target="_blank">live ↗</a></span>
+  <span class="kv" id="counts"></span>
+</header>
+<div class="layout">
+  <aside id="list"><div class="empty">loading…</div></aside>
+  <main id="main"><div class="empty">Select a capture on the left to review its RF window.</div></main>
+</div>
+<script>
+"use strict";
+
+const CMAP = [[0,0,4],[27,12,65],[74,12,107],[120,28,109],[165,44,96],[207,68,70],[237,105,37],[251,155,6],[247,209,61],[252,255,164]];
+function colorFor(t){ t=Math.max(0,Math.min(1,t)); const x=t*(CMAP.length-1), i=Math.floor(x), f=x-i;
+  const a=CMAP[i], b=CMAP[Math.min(i+1,CMAP.length-1)]; return [a[0]+(b[0]-a[0])*f,a[1]+(b[1]-a[1])*f,a[2]+(b[2]-a[2])*f]; }
+const fmtMHz = hz => (hz/1e6).toFixed(1);
+const chanOf = hz => Math.round((hz/1e6 - 5000)/5);
+
+let selected = null;
+
+async function jget(url){ const r = await fetch(url); if(!r.ok) throw new Error(url+' '+r.status); return r.json(); }
+
+async function loadInfo(){
+  try { const i = await jget('/api/info');
+    document.getElementById('event').textContent = i.event || '—';
+    const a = document.getElementById('loggerLink'); a.href = i.logger || '#';
+  } catch(e){}
+}
+
+function metaOf(c){ return c.metadata || {}; }
+
+async function loadList(){
+  let caps = [];
+  try { caps = (await jget('/api/captures?limit=100')).captures || []; }
+  catch(e){ document.getElementById('list').innerHTML = '<div class="empty">logger unreachable</div>'; return; }
+  const open = caps.filter(c=>c.status==='open').length;
+  document.getElementById('counts').textContent = caps.length + ' captures · ' + open + ' open';
+  const el = document.getElementById('list');
+  if(!caps.length){ el.innerHTML = '<div class="empty">no captures yet</div>'; return; }
+  const now = Date.now();
+  el.innerHTML = caps.map(c=>{
+    const m = metaOf(c);
+    const name = m.matchName || c.label || ('#'+c.id);
+    const chans = (m.channels && m.channels.length) ? 'ch '+m.channels.join(',') : (c.focus&&c.focus.length?'focused':'full band');
+    const dur = Math.max(0,((c.endMs||now)-c.startMs)/1000).toFixed(0)+'s';
+    const t = new Date(c.startMs).toLocaleTimeString();
+    return `<div class="item ${selected===c.id?'sel':''}" data-id="${c.id}">
+      <div class="l1"><span class="name">${name}</span><span class="badge ${c.status}">${c.status}</span></div>
+      <div class="meta">#${c.id} · ${chans} · ${t} · ${dur}</div></div>`;
+  }).join('');
+  el.querySelectorAll('.item').forEach(it=> it.onclick = ()=> selectCapture(parseInt(it.dataset.id)));
+}
+
+async function selectCapture(id){
+  selected = id;
+  document.querySelectorAll('aside .item').forEach(it=> it.classList.toggle('sel', parseInt(it.dataset.id)===id));
+  await renderReview(id);
+}
+
+// detectBands groups the (possibly non-contiguous) focused freqs into contiguous bands.
+function detectBands(freqs){
+  const bands = [];
+  if(!freqs.length) return bands;
+  const spacing = freqs.length>1 ? (freqs[1]-freqs[0]) : 1e6;
+  let i0 = 0;
+  for(let i=1;i<freqs.length;i++){
+    if(freqs[i]-freqs[i-1] > spacing*1.8){ bands.push({i0, i1:i-1}); i0 = i; }
+  }
+  bands.push({i0, i1:freqs.length-1});
+  return bands.map(b=>{
+    const lo=freqs[b.i0], hi=freqs[b.i1], center=(lo+hi)/2;
+    return {...b, lowHz:lo, highHz:hi, centerHz:center, channel:chanOf(center), bins:b.i1-b.i0+1};
+  });
+}
+
+function aggregate(frames, n){
+  const avg = new Float64Array(n), peak = new Float64Array(n).fill(-999);
+  for(const fr of frames){ const p=fr.powers; for(let i=0;i<n;i++){ avg[i]+=p[i]; if(p[i]>peak[i]) peak[i]=p[i]; } }
+  if(frames.length) for(let i=0;i<n;i++) avg[i]/=frames.length;
+  return {avg, peak};
+}
+
+function percentiles(arr, lo, hi){
+  const v = Array.from(arr).filter(x=>x>-190).sort((a,b)=>a-b);
+  if(!v.length) return [-100,-20];
+  const q = p => v[Math.min(v.length-1, Math.max(0, Math.floor(p*(v.length-1))))];
+  return [q(lo), q(hi)];
+}
+
+async function renderReview(id){
+  const main = document.getElementById('main');
+  main.innerHTML = '<div class="empty">loading window…</div>';
+  let cap;
+  try { cap = await jget('/api/captures/'+id); } catch(e){ main.innerHTML='<div class="empty">failed to load capture</div>'; return; }
+  const m = metaOf(cap);
+  const durSec = Math.max(0, ((cap.endMs||Date.now())-cap.startMs)/1000);
+  const defStep = Math.max(1, Math.round(durSec/60));
+
+  main.innerHTML = `
+    <div class="controls">
+      <span class="kv">match <b>${m.matchName||cap.label||('#'+id)}</b></span>
+      <span class="badge ${cap.status}">${cap.status}</span>
+      <span class="kv">window <b>${durSec.toFixed(1)}s</b></span>
+      <label>step <input type="number" id="step" min="1" value="${defStep}"></label>
+      <label><input type="checkbox" id="full"> full band</label>
+      <button id="reload">reload</button>
+      <a id="export" href="#" target="_blank">export JSON ↗</a>
+    </div>
+    <div class="card" id="teamsCard"><h2>Teams</h2><div id="teams"></div></div>
+    <div class="card"><h2>Waterfall (time ↓)</h2><canvas id="wf" height="360"></canvas>
+      <div class="legend"><span id="legmin"></span><div class="bar"></div><span id="legmax"></span></div></div>
+    <div class="card"><h2>Spectrum — <span class="kv">avg + <span style="color:var(--peak)">peak</span> over window</span></h2><canvas id="sp" height="240"></canvas></div>
+    <div class="card"><h2>Per-channel activity</h2><div id="summary"></div></div>`;
+
+  renderTeams(m);
+  const load = async ()=>{
+    const step = Math.max(1, parseInt(document.getElementById('step').value)||1);
+    const full = document.getElementById('full').checked ? '&full=1' : '';
+    document.getElementById('export').href = `/api/captures/${id}/frames?step=${step}${full}`;
+    let data;
+    try { data = await jget(`/api/captures/${id}/frames?step=${step}${full}`); }
+    catch(e){ return; }
+    drawWindow(data, m);
+  };
+  document.getElementById('reload').onclick = load;
+  document.getElementById('full').onchange = load;
+  document.getElementById('step').onchange = load;
+  load();
+}
+
+function renderTeams(m){
+  const el = document.getElementById('teams');
+  const teams = m.teams || [];
+  if(!teams.length){ document.getElementById('teamsCard').style.display='none'; return; }
+  document.getElementById('teamsCard').style.display='';
+  el.innerHTML = '<table><thead><tr><th>alliance</th><th>station</th><th>team</th><th>5GHz ch</th><th>center</th></tr></thead><tbody>'
+    + teams.map(t=>`<tr><td class="${t.alliance}">${t.alliance}</td><td>${t.station}</td><td>${t.team}</td>`
+      +`<td>${t.channel||'—'}</td><td>${t.centerHz?fmtMHz(t.centerHz)+' MHz':'—'}</td></tr>`).join('')
+    + '</tbody></table>';
+}
+
+function drawWindow(data, m){
+  const freqs = data.freqs||[], frames = data.frames||[];
+  if(!freqs.length || !frames.length){ return; }
+  const n = freqs.length;
+  const bands = detectBands(freqs);
+  const {avg, peak} = aggregate(frames, n);
+  const [lo, hi] = percentiles(peak, 0.02, 0.999);
+  document.getElementById('legmin').textContent = lo.toFixed(0)+' dB';
+  document.getElementById('legmax').textContent = hi.toFixed(0)+' dB';
+
+  drawWaterfall(document.getElementById('wf'), freqs, frames, bands, lo, hi);
+  drawSpectrum(document.getElementById('sp'), freqs, avg, peak, bands);
+  drawSummary(freqs, avg, peak, bands, m);
+}
+
+// bandLayout assigns each band an x-offset and pixel width, proportional to its
+// bin count, with gaps between bands.
+function bandLayout(bands, totalBins, W){
+  const gap = bands.length>1 ? 12 : 0;
+  const usable = W - gap*(bands.length-1);
+  let x = 0; const out = [];
+  for(const b of bands){ const w = Math.max(2, usable*(b.bins/totalBins)); out.push({...b, x, w}); x += w + gap; }
+  return out;
+}
+
+function drawWaterfall(canvas, freqs, frames, bands, lo, hi){
+  const W = Math.max(320, Math.floor(canvas.clientWidth)); canvas.width = W;
+  const H = canvas.height; const ctx = canvas.getContext('2d');
+  ctx.clearRect(0,0,W,H); ctx.imageSmoothingEnabled = false;
+  const lay = bandLayout(bands, freqs.length, W);
+  const range = (hi-lo)||1;
+  const rows = frames.length;
+  const off = document.createElement('canvas'); const octx = off.getContext('2d');
+  for(const b of lay){
+    off.width = b.bins; off.height = rows;
+    const img = octx.createImageData(b.bins, rows);
+    for(let r=0;r<rows;r++){ const p = frames[r].powers;
+      for(let c=0;c<b.bins;c++){ const [rr,gg,bb]=colorFor((p[b.i0+c]-lo)/range);
+        const o=(r*b.bins+c)*4; img.data[o]=rr; img.data[o+1]=gg; img.data[o+2]=bb; img.data[o+3]=255; } }
+    octx.putImageData(img,0,0);
+    ctx.drawImage(off, 0,0,b.bins,rows, b.x,0,b.w,H);
+    ctx.fillStyle = '#9aa6bf'; ctx.font='10px monospace';
+    ctx.fillText('ch'+b.channel+' · '+fmtMHz(b.centerHz)+'MHz', b.x+2, 11);
+  }
+}
+
+function drawSpectrum(canvas, freqs, avg, peak, bands){
+  const W = Math.max(320, Math.floor(canvas.clientWidth)); canvas.width = W;
+  const H = canvas.height; const ctx = canvas.getContext('2d');
+  ctx.clearRect(0,0,W,H);
+  const lay = bandLayout(bands, freqs.length, W);
+  let lo=999, hi=-999; for(let i=0;i<avg.length;i++){ if(avg[i]>-190){ lo=Math.min(lo,avg[i]); } if(peak[i]>hi&&peak[i]>-190) hi=peak[i]; }
+  lo=Math.floor(lo-2); hi=Math.ceil(hi+2); const top=8, bot=H-14, plotH=bot-top; const range=(hi-lo)||1;
+  const yOf = db => top + (1-(db-lo)/range)*plotH;
+  ctx.strokeStyle='#1b2230'; ctx.fillStyle='#5b6679'; ctx.font='10px monospace';
+  for(let db=Math.ceil(lo/10)*10; db<=hi; db+=10){ const y=yOf(db); ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); ctx.fillText(db,2,y-2); }
+  const xOf = (b,c)=> b.x + (b.bins>1 ? (c/(b.bins-1))*b.w : 0);
+  for(const b of lay){
+    // peak (yellow) then avg (cyan)
+    ctx.strokeStyle='#ffd166'; ctx.lineWidth=1; ctx.beginPath();
+    for(let c=0;c<b.bins;c++){ const x=xOf(b,c), y=yOf(peak[b.i0+c]); c?ctx.lineTo(x,y):ctx.moveTo(x,y); } ctx.stroke();
+    ctx.strokeStyle='#5ccfe6'; ctx.lineWidth=1.25; ctx.beginPath();
+    for(let c=0;c<b.bins;c++){ const x=xOf(b,c), y=yOf(avg[b.i0+c]); c?ctx.lineTo(x,y):ctx.moveTo(x,y); } ctx.stroke();
+    ctx.fillStyle='#46506a'; ctx.fillText('ch'+b.channel, b.x+2, H-3);
+  }
+}
+
+function drawSummary(freqs, avg, peak, bands, m){
+  const teams = m.teams || [];
+  const rows = bands.map(b=>{
+    let a=0, pk=-999; for(let i=b.i0;i<=b.i1;i++){ a+=avg[i]; if(peak[i]>pk) pk=peak[i]; }
+    a/=b.bins;
+    const ch = b.channel;
+    const onChan = teams.filter(t=>t.channel===ch).map(t=>`<span class="${t.alliance}">${t.team}</span>`).join(' ');
+    return `<tr><td>ch ${ch}</td><td>${fmtMHz(b.lowHz)}–${fmtMHz(b.highHz)} MHz</td><td>${onChan||'—'}</td>`
+      +`<td>${a.toFixed(1)} dB</td><td>${pk.toFixed(1)} dB</td></tr>`;
+  }).join('');
+  document.getElementById('summary').innerHTML =
+    '<table><thead><tr><th>channel</th><th>band</th><th>teams</th><th>avg</th><th>peak</th></tr></thead><tbody>'+rows+'</tbody></table>';
+}
+
+window.addEventListener('resize', ()=>{ if(selected) renderReview(selected); });
+loadInfo(); loadList(); setInterval(loadList, 3000);
+</script>
+</body>
+</html>
